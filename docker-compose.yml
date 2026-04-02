@@ -4,8 +4,8 @@ x-airflow-common:
   build:
     context: .
     dockerfile: Dockerfile
-    network: host  # Use host network to fix DNS resolution issues during build
-  user: "${AIRFLOW_UID:-50000}:0"
+    network: host
+  user: "${AIRFLOW_UID:-1000}:0"
   env_file: .env
   volumes:
     - ./dags:/opt/airflow/dags
@@ -13,8 +13,15 @@ x-airflow-common:
     - ./config:/opt/airflow/config
     - ./plugins:/opt/airflow/plugins
     - ./dbt:/opt/airflow/dbt
-    # Ensure dbt can find its profiles.yml
     - ./dbt/profiles.yml:/home/airflow/.dbt/profiles.yml
+  environment:
+    &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: CeleryExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow_password@postgres/airflow
+    AIRFLOW__CELERY__RESULT_BACKEND: db+postgresql://airflow:airflow_password@postgres/airflow
+    AIRFLOW__CELERY__BROKER_URL: redis://redis:6379/0
+    AIRFLOW__CORE__LOAD_EXAMPLES: 'False'
+    AIRFLOW__CORE__LOGGING_LEVEL: INFO
   depends_on:
     postgres:
       condition: service_healthy
@@ -22,7 +29,6 @@ x-airflow-common:
       condition: service_healthy
 
 services:
-  # Metadata Database (Postgres)
   postgres:
     image: postgres:13
     environment:
@@ -42,7 +48,6 @@ services:
         max-size: "10m"
         max-file: "3"
 
-  # Message Broker (Redis)
   redis:
     image: redis:7.2-bookworm
     expose:
@@ -59,10 +64,9 @@ services:
         max-size: "10m"
         max-file: "3"
 
-  # Airflow Webserver (UI on 8080)
   airflow-webserver:
     <<: *airflow-common
-    command: webserver
+    command: api-server
     ports:
       - "127.0.0.1:8080:8080"
     healthcheck:
@@ -73,7 +77,6 @@ services:
       start_period: 30s
     restart: always
 
-  # Airflow Scheduler
   airflow-scheduler:
     <<: *airflow-common
     command: scheduler
@@ -85,7 +88,6 @@ services:
       start_period: 30s
     restart: always
 
-  # Airflow Worker (Executes tasks/dbt runs)
   airflow-worker:
     <<: *airflow-common
     command: celery worker
@@ -99,7 +101,6 @@ services:
       start_period: 30s
     restart: always
 
-  # Airflow Triggerer (For deferred operators)
   airflow-triggerer:
     <<: *airflow-common
     command: triggerer
@@ -111,17 +112,21 @@ services:
       start_period: 30s
     restart: always
 
-  # Airflow Init (One-time migration and user creation)
   airflow-init:
     <<: *airflow-common
-    command: version
+    command: db migrate
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     environment:
-      _AIRFLOW_DB_UPGRADE: 'true'
+      <<: *airflow-common-env
+      _AIRFLOW_DB_MIGRATE: 'true'
       _AIRFLOW_WWW_USER_CREATE: 'true'
       _AIRFLOW_WWW_USER_USERNAME: ${_AIRFLOW_WWW_USER_USERNAME:-admin}
       _AIRFLOW_WWW_USER_PASSWORD: ${_AIRFLOW_WWW_USER_PASSWORD:-admin}
-    # Match the user 'ed' (1000) to ensure created folders are editable
-    user: "${AIRFLOW_UID:-1000}:0"
+    user: "1000:0"
 
 volumes:
   postgres-db-volume:
